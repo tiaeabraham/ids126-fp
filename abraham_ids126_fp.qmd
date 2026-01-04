@@ -1,0 +1,499 @@
+---
+title: "Revisiting the Environmental Kuznets Curve: The Offshoring Gap"
+subtitle: "IDS/EC/PS 126 Final Project"
+author: "Tia Abraham"
+institute: "California Institute of Technology"
+date: "December 12, 2025"
+date-format: "MMMM D, YYYY"
+format: 
+  pdf:
+    documentclass: article
+    geometry: margin=1in
+    toc: false
+    number-sections: true
+execute: 
+  echo: false
+  warning: false
+  message: false
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{caption}
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Load libraries
+library(tidyverse)
+library(rstanarm)
+library(modelsummary) # Essential for academic regression tables
+library(kableExtra)   # Essential for summary tables
+library(patchwork)
+
+# Set a seed for reproducible results
+set.seed(222)
+
+# Define scope
+target_countries <- c("United States", "China", "India", "Switzerland", 
+                      "United Kingdom")
+start_year <- 1990
+end_year <- 2023
+
+# Load Datasets
+gdp_data <- read_csv("data/gdp-per-capita-worldbank.csv")
+cons_co2_data <- read_csv("data/consumption-co2-per-capita.csv")
+prod_co2_data <- read_csv("data/co-emissions-per-capita.csv")
+
+# Rename columns for easier merging
+# We only keep Entity (Country), Year, and the variable of interest
+gdp_clean <- gdp_data |>
+  select(
+    Entity, Year, 
+    gdp_per_capita = `GDP per capita, PPP (constant 2021 international $)`)
+
+cons_co2_clean <- cons_co2_data |>
+  select(Entity, Year, 
+         consumption_co2 = `Per capita consumption-based CO₂ emissions`)
+
+prod_co2_clean <- prod_co2_data |>
+  select(Entity, Year, production_co2 = `Annual CO₂ emissions (per capita)`)
+
+# Merge datasets
+# We use full_join to ensure we don't lose data if one year is missing in one
+# set
+merged_data <- gdp_clean |>
+  full_join(cons_co2_clean, by = c("Entity", "Year")) |>
+  full_join(prod_co2_clean, by = c("Entity", "Year"))
+
+# Filter for specific countries and time period
+final_df <- merged_data |>
+  filter(Entity %in% target_countries) |>
+  filter(Year >= start_year & Year <= end_year) |>
+  drop_na() # Remove rows with missing values for cleaner plotting
+```
+
+# Abstract
+
+This paper investigates the validity of the environmental Kuznets curve (EKC) hypothesis by comparing traditional production-based CO$_2$ emissions against trade-adjusted consumption emissions. Using data from 1990 to 2023 for five major economies, we test whether wealthy nations truly "decouple" economic growth from environmental degradation or merely offshore their pollution. Our results confirm the EKC's inverted U-shape for high-income economies but reveal a significant "offshoring gap" where consumption-based emissions peak at higher income levels than production-based emissions. Specifically, Switzerland's consumption footprint peaked at \$74,404 per capita, approximately \$11,466 higher than its production turning point (\$62,938), with non-overlapping 95% confidence intervals confirming statistical significance. The United States and United Kingdom display smaller but directionally consistent gaps of \$3,814 and \$2,802 respectively, though these do not achieve statistical significance. Residual diagnostics reveal heteroskedasticity in consumption-based models, suggesting that external factors such as exchange rate fluctuations and global supply chain dynamics influence consumption emissions beyond domestic GDP alone. Furthermore, China and India exhibit monotonic increases in both metrics, with production consistently exceeding consumption, confirming their role as net exporters of embodied carbon. Robustness checks indicate China may be approaching a turning point near \$21,890 per capita. These findings suggest that standard EKC models overestimate the environmental performance of wealthy nations by failing to account for emissions embedded in international trade, with critical implications for climate policy and the need for consumption-based accounting frameworks.
+
+# Introduction
+
+The environmental Kuznets curve (EKC) is a core concept in environmental economics that proposes a relationship between a country's economic development and its environmental impact. First popularized by Grossman and Krueger (1991) and the World Bank (1992), the theory suggests that pollution levels naturally rise during the early stages of economic growth but eventually fall once a country becomes wealthy enough. As illustrated in **Figure 1**, Grossman and Krueger's original analysis of sulfur dioxide demonstrated this phenomenon clearly. While their statistical model technically allowed for a cubic relationship, resulting in a slight upturn at the highest income levels, the authors attributed this tail-end rise to a scarcity of data points for high-income nations rather than a genuine economic reversal. Consequently, the "inverted U" quadratic interpretation became the dominant framework for subsequent research. Economists explain this using three mechanisms: the scale effect, the composition effect, and the technique effect. Initially, the *scale effect* dominates: growing economies simply build more factories and use more resources, causing more pollution. Later, the economy shifts toward cleaner services (the *composition effect*) and adopts better technologies (the *technique effect*) as wealthier citizens demand a cleaner environment.
+
+![Relationship between Sulfur Dioxide ($SO_2$) and GDP per capita (Grossman & Krueger, 1991).](images/grossman_krueger_1991.png){#fig-grossman width=100% fig-pos='H'}
+
+However, this theory is not universally accepted. Stern (2004) argues that the original data was weak and mostly applied to local pollutants like smog, rather than global problems like carbon dioxide, which tend to keep rising as countries get richer. A major modern critique is the "offshoring hypothesis" (or Pollution Haven Hypothesis). This idea suggests that wealthy countries don't actually clean up their act; instead, they "offshore" their pollution by importing dirty goods from developing nations (Kocakaya, 2023). If this is true, the drop in domestic emissions is just an illusion caused by trade. This project tests that idea by comparing "production-based" emissions (what we make) versus "consumption-based" emissions (what we buy). We predict that if offshoring is the real driver, the turning point for consumption emissions will happen at a much higher income level than for production.
+
+# Data and Methodology
+
+## Data Sources
+
+The primary data for this analysis is drawn from the comprehensive *Our World in Data* (OWID) repository, utilizing annual time-series records spanning from 1990 to 2023. To ensure cross-country comparability and adjust for inflation, economic growth is measured using Real GDP per capita based on purchasing power parity (PPP) in constant 2021 international dollars (World Bank, 2023). The environmental impact is assessed through two distinct metrics to test the offshoring hypothesis. The first metric, *production emissions*, tracks annual $CO_2$ emissions generated strictly within a country’s borders from fossil fuel combustion and cement production. The second metric, *consumption emissions*, offers a trade-adjusted view by calculating domestic production plus emissions embedded in imports minus emissions embedded in exports (Global Carbon Project, 2023). This dual-metric approach allows us to differentiate between emissions physically generated within a country and those driven by its consumption patterns.
+
+## Statistical Model
+
+To empirically test for the presence of an environmental Kuznets curve, we fit a quadratic regression model for each country across both emission metrics. The model posits a non-linear relationship where emissions per capita ($Y$) are a function of GDP per capita ($X$) and its square ($X^2$), expressed as:
+
+$$Y = \beta_0 + \beta_1 X + \beta_2 X^2 + \epsilon$$
+
+In this framework, evidence supporting the EKC hypothesis requires a specific sign configuration for the coefficients: a positive linear term ($\beta_1 > 0$) indicating early-stage pollution growth, and a negative quadratic term ($\beta_2 < 0$) indicating a subsequent decline. If this inverted U-shape is statistically significant, we can identify the specific economic "turning point" (the level of GDP per capita at which environmental degradation peaks and begins to decrease) by calculating the vertex of the parabola:
+
+$$\text{Turning Point} = \frac{-\beta_1}{2\beta_2}$$
+
+This calculation allows for a direct quantitative comparison between the turning points of production versus consumption emissions, providing a precise measure of the "offshoring gap."
+
+## Model Specification and Limitations
+
+While this study utilizes the standard quadratic framework common in EKC literature, we acknowledge certain limitations inherent in this reduced-form approach. First, the model assumes that income is the primary driver of environmental performance, potentially omitting other relevant variables such as energy prices, technological innovation, and specific environmental policies (omitted variable bias). However, since these factors are often highly correlated with GDP per capita, the quadratic income term serves as a robust proxy for the broader developmental trajectory.
+
+Second, we employ a quadratic ($X^2$) rather than a cubic ($X^3$) specification. While some recent literature suggests an "N-shaped" curve where emissions re-couple at very high income levels, our preliminary visual inspection of the data (**Figure 2**) and the statistical significance of the quadratic terms (**Table 1**) suggest that the inverted U-shape remains the most appropriate fit for the current observation window (1990–2023).
+
+Finally, we assume the independence of the "turning point" calculations. While we quantify the specific dollar gap between production and consumption peaks, the statistical significance of this difference depends on the variance of the underlying estimators. For the purpose of this analysis, we rely on the magnitude of the observed gap and the non-overlapping confidence intervals in our visual projections to infer structural differences.
+
+# Results
+
+## Visual Evidence of Offshoring in High-Income Economies
+
+We begin by visually examining the trajectories of production- and consumption-based emissions for the three high-income economies in our sample: the United States, United Kingdom, and Switzerland. This provides an intuitive foundation before introducing our formal regression framework.
+
+In all three cases, the consumption-based curve (blue) peaks later and at a higher level than the production-based curve (red). This pattern suggests that while domestic emissions decline as these nations become wealthier, a portion of this decline may simply reflect a shift toward imported, carbon-intensive goods. The visible “offshoring gap” is consistent with the hypothesis that structural decoupling is partially driven by trade rather than purely domestic environmental progress.
+
+```{r}
+#| label: fig-high-income
+#| fig.cap: "Evidence of Offshoring in High-Income Economies"
+#| fig.height: 8
+#| fig.width: 10
+#| fig.pos: 'H'
+
+# 1. Define a helper function to make the side-by-side plot for one country
+make_ekc_plot <- function(country_name) {
+  
+  # Filter data
+  dat <- final_df %>% filter(Entity == country_name)
+  
+  # Consumption Plot (Blue)
+  p_cons <- ggplot(dat, aes(x = gdp_per_capita, y = consumption_co2)) +
+    geom_point(color = "steelblue", alpha = 0.6) +
+    geom_smooth(method = "lm", formula = y ~ poly(x, 2), 
+                color = "darkblue", fill = "lightblue") +
+    labs(title = paste(country_name, "- Consumption"),
+         y = "Cons. CO2 (t)", x = NULL) + # Remove X label for cleaner stacking
+    theme_minimal()
+  
+  # Production Plot (Red)
+  p_prod <- ggplot(dat, aes(x = gdp_per_capita, y = production_co2)) +
+    geom_point(color = "darkred", alpha = 0.6) +
+    geom_smooth(method = "lm", formula = y ~ poly(x, 2), 
+                color = "red", fill = "pink") +
+    labs(title = paste(country_name, "- Production"),
+         y = "Prod. CO2 (t)", x = NULL) +
+    theme_minimal()
+  
+  # Return side-by-side patch
+  return(p_cons + p_prod)
+}
+
+# 2. Generate plots for specific high-income countries
+p_us <- make_ekc_plot("United States")
+p_uk <- make_ekc_plot("United Kingdom")
+p_switz <- make_ekc_plot("Switzerland")
+
+# 3. Stack them vertically using patchwork division operator '/'
+# We add the x-axis label only to the bottom plot (Switzerland) for cleanliness
+p_final <- p_us / p_uk / p_switz 
+
+# Add a global x-axis label at the bottom
+p_final + plot_annotation(caption = "X-axis: GDP per capita ($)")
+```
+
+In contrast, rapidly industrializing economies display the opposite pattern. As shown in **Figure 3**, production-based emissions in China and India are consistently higher than consumption-based emissions. These economies remain net exporters of embodied carbon and do not yet exhibit a turning point within the observed income range.
+
+```{r}
+#| label: fig-developing
+#| fig.cap: "Net Exporters of Emissions: China and India"
+#| fig.height: 6
+#| fig.width: 10
+#| fig.pos: 'H'
+
+# 1. Reuse the helper function (make_ekc_plot) defined in the previous chunk
+# Note: If this chunk runs independently, you might need to redefine the function here.
+make_ekc_plot_dev <- function(country_name) {
+  dat <- final_df %>% filter(Entity == country_name)
+  
+  p_cons <- ggplot(dat, aes(x = gdp_per_capita, y = consumption_co2)) +
+    geom_point(color = "steelblue", alpha = 0.6) +
+    geom_smooth(method = "lm", formula = y ~ poly(x, 2), 
+                color = "darkblue", fill = "lightblue") +
+    labs(title = paste(country_name, "- Consumption"),
+         y = "Cons. CO2 (t)", x = NULL) +
+    theme_minimal()
+  
+  p_prod <- ggplot(dat, aes(x = gdp_per_capita, y = production_co2)) +
+    geom_point(color = "darkred", alpha = 0.6) +
+    geom_smooth(method = "lm", formula = y ~ poly(x, 2), 
+                color = "red", fill = "pink") +
+    labs(title = paste(country_name, "- Production"),
+         y = "Prod. CO2 (t)", x = NULL) +
+    theme_minimal()
+  
+  return(p_cons + p_prod)
+}
+
+# 2. Generate plots
+p_china <- make_ekc_plot_dev("China")
+p_india <- make_ekc_plot_dev("India")
+
+# 3. Stack them
+p_dev_final <- p_china / p_india
+
+# Print with caption
+p_dev_final + plot_annotation(caption = "X-axis: GDP per capita ($)")
+```
+
+## Turning Point Estimation Using Quadratic Regression
+
+Having established clear visual divergence across countries, we now turn to formal estimation of the environmental Kuznets curve turning points. We fit quadratic models of emissions on GDP per capita for the high-income countries where a peak is observable.
+
+```{r}
+#| label: tbl-regression
+#| tbl-cap: "Quadratic Regression Models: Production vs. Consumption (GDP in $1,000s)"
+#| echo: false
+#| message: false
+#| warning: false
+#| tbl-pos: 'H'
+
+# 1. Create a rescaled variable (GDP in Thousands)
+# This makes the math easier to read
+final_df_scaled <- final_df %>%
+  mutate(gdp_k = gdp_per_capita / 1000)
+
+# 2. Fit models using the new 'gdp_k' variable
+# United States
+us_data <- final_df_scaled %>% filter(Entity == "United States")
+m_us_prod <- lm(production_co2 ~ gdp_k + I(gdp_k^2), data = us_data)
+m_us_cons <- lm(consumption_co2 ~ gdp_k + I(gdp_k^2), data = us_data)
+
+# United Kingdom
+uk_data <- final_df_scaled %>% filter(Entity == "United Kingdom")
+m_uk_prod <- lm(production_co2 ~ gdp_k + I(gdp_k^2), data = uk_data)
+m_uk_cons <- lm(consumption_co2 ~ gdp_k + I(gdp_k^2), data = uk_data)
+
+# Switzerland
+sw_data <- final_df_scaled %>% filter(Entity == "Switzerland")
+m_sw_prod <- lm(production_co2 ~ gdp_k + I(gdp_k^2), data = sw_data)
+m_sw_cons <- lm(consumption_co2 ~ gdp_k + I(gdp_k^2), data = sw_data)
+
+# 3. Create the table
+# We can now go back to normal numbers (fmt = 3 gives nice precision)
+modelsummary(
+  list(
+    "US (Prod)" = m_us_prod, "US (Cons)" = m_us_cons,
+    "UK (Prod)" = m_uk_prod, "UK (Cons)" = m_uk_cons,
+    "Switz (Prod)" = m_sw_prod, "Switz (Cons)" = m_sw_cons
+  ),
+  stars = TRUE,
+  fmt = 3,  # 3 decimal places is usually perfect for this scale
+  gof_map = c("nobs", "r.squared"),
+  coef_rename = c("gdp_k" = "GDP ($1k)", "I(gdp_k^2)" = "GDP^2"), # Rename rows nicely
+  output = "kableExtra"
+) %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down"))
+```
+
+Across the United States, United Kingdom, and Switzerland, the quadratic term is negative and statistically significant for both production- and consumption-based emissions, confirming the inverted-U shape predicted by the EKC. To quantify the offshoring gap, we compute the turning point (vertex) of each curve along with 95% confidence intervals using the delta method. This allows us to assess whether consumption peaks occur at significantly higher income levels than production peaks.
+
+```{r}
+#| label: turning-point-stats
+#| tbl-cap: "Turning Points for Production and Consumption Emissions (95% CI)"
+#| echo: false
+#| message: false
+#| warning: false
+
+library(msm) # Required for the Delta Method
+
+# Function to calculate Turning Point AND Confidence Intervals
+get_tp_stats <- function(model, country_name, type) {
+  # 1. Get coefficients and covariance matrix
+  est <- summary(model)$coefficients
+  b1 <- est[2, 1] # Linear term (gdp_k)
+  b2 <- est[3, 1] # Quadratic term (gdp_k^2)
+  tp_k <- -b1 / (2 * b2)
+  
+  # 2. Calculate Standard Error using Delta Method
+  # Formula string uses variable names x2 and x3 (2nd and 3rd coefs)
+  se_k <- deltamethod(~ -x2 / (2*x3), coef(model), vcov(model))
+  
+  # 3. Calculate 95% CI
+  ci_lower_k <- tp_k - 1.96 * se_k
+  ci_upper_k <- tp_k + 1.96 * se_k
+  
+  return(tibble(
+    Country = country_name,
+    Metric = type,
+    Turning_Point = tp_k * 1000,
+    CI_Lower = ci_lower_k * 1000,
+    CI_Upper = ci_upper_k * 1000
+  ))
+}
+
+# Run for all high-income models
+stats_us_p <- get_tp_stats(m_us_prod, "United States", "Production")
+stats_us_c <- get_tp_stats(m_us_cons, "United States", "Consumption")
+stats_uk_p <- get_tp_stats(m_uk_prod, "United Kingdom", "Production")
+stats_uk_c <- get_tp_stats(m_uk_cons, "United Kingdom", "Consumption")
+stats_sw_p <- get_tp_stats(m_sw_prod, "Switzerland", "Production")
+stats_sw_c <- get_tp_stats(m_sw_cons, "Switzerland", "Consumption")
+
+# Combine and Format
+tp_stats <- bind_rows(stats_us_p, stats_us_c, stats_uk_p, stats_uk_c, stats_sw_p, stats_sw_c)
+
+table2_data <- tp_stats %>%
+  select(Country, Metric, CI_Lower, CI_Upper, Turning_Point) %>%
+  pivot_wider(names_from = Metric, values_from = c(Turning_Point, CI_Lower, CI_Upper)) %>%
+  mutate(
+    # Check for Overlap: Is Prod_Upper < Cons_Lower?
+    Is_Sig = CI_Upper_Production < CI_Lower_Consumption,
+    Gap_Status = ifelse(Is_Sig, "Significant*", "Overlapping"),
+    
+    # Format the strings for the table
+    Prod_Entry = paste0("$", formatC(Turning_Point_Production, format="d", big.mark=","), 
+                        " [", formatC(CI_Lower_Production, format="d", big.mark=","), 
+                        "–", formatC(CI_Upper_Production, format="d", big.mark=","), "]"),
+    Cons_Entry = paste0("$", formatC(Turning_Point_Consumption, format="d", big.mark=","), 
+                        " [", formatC(CI_Lower_Consumption, format="d", big.mark=","), 
+                        "–", formatC(CI_Upper_Consumption, format="d", big.mark=","), "]")
+  ) %>%
+  select(Country, Prod_Entry, Cons_Entry, Gap_Status)
+
+# Render Table
+kbl(table2_data, booktabs = T, align = "lccc", 
+    col.names = c("Country", "Production", "Consumption", "Gap Significance")) %>%
+  kable_styling(latex_options = c("striped", "HOLD_position")) %>%
+  add_header_above(c(" " = 1, "Turning Point (95% CI)" = 2, " " = 1)) %>%
+  footnote(general = "*Significance determined by non-overlapping 95% confidence intervals.")
+```
+
+Switzerland provides the strongest evidence of offshoring: its consumption-based emissions peak at a substantially higher income level than its production-based emissions, with non-overlapping confidence intervals indicating statistical significance. For the United States and United Kingdom, the separation of turning points is directionally consistent with the offshoring hypothesis but not statistically distinguishable at the 95% level.
+
+## Robustness Checks and Model Diagnostics
+
+To evaluate the validity of the quadratic specification, we examine model residuals. Switzerland serves as a useful case study because it exhibits the largest empirical divergence between production- and consumption-based turning points.
+
+```{r}
+#| label: fig-diagnostics
+#| fig.cap: "Residual diagnostics for Switzerland. Production residuals (left) are well-behaved, whereas consumption residuals (right) exhibit heteroskedasticity, with variance increasing noticeably at higher fitted values."
+#| fig.height: 4
+#| fig.width: 8
+#| fig.pos: 'H'
+#| echo: false
+
+# Helper to make a residual plot
+plot_resid <- function(model, title) {
+  # Get data from model
+  d <- broom::augment(model)
+  ggplot(d, aes(x = .fitted, y = .resid)) +
+    geom_point(alpha = 0.5) +
+    geom_hline(yintercept = 0, color = "red", linetype = "dashed") +
+    labs(title = title, x = "Fitted Values", y = "Residuals") +
+    theme_minimal(base_size = 10)
+}
+
+# Generate 4 key plots
+p3 <- plot_resid(m_sw_prod, "Switzerland Production")
+p4 <- plot_resid(m_sw_cons, "Switzerland Consumption")
+
+p3 + p4
+```
+
+The production model displays homoskedastic residuals centered around zero, supporting the appropriateness of the quadratic form. In contrast, the consumption model shows rising residual variance at higher fitted values, consistent with its lower R². This suggests that consumption emissions, especially in small, open economies, are partly driven by external factors not captured by domestic GDP alone, such as global supply chain dynamics or exchange rate shifts.
+
+While this does not undermine the presence of a turning point, it indicates that multivariate specifications may improve precision in future research.
+
+## Extensions: Are Developing Economies Approaching a Peak?
+
+Although China and India do not yet exhibit observable turning points in the raw data, we assess whether a quadratic model nevertheless projects a theoretical peak.
+
+```{r}
+#| label: tbl-robustness
+#| tbl-cap: "Robustness Checks: Trajectory Projections for Developing Economies"
+#| tbl-pos: 'H'
+#| echo: false
+#| message: false
+#| warning: false
+
+# 1. China Projection
+china_data <- final_df %>% filter(Entity == "China")
+m_china <- lm(production_co2 ~ gdp_per_capita + I(gdp_per_capita^2), data = china_data)
+b1_c <- coef(m_china)[2]
+b2_c <- coef(m_china)[3]
+china_peak <- -b1_c / (2 * b2_c)
+
+# 2. India Linear vs Quadratic Check
+india_data <- final_df %>% filter(Entity == "India")
+m_india_quad <- lm(production_co2 ~ gdp_per_capita + I(gdp_per_capita^2), data = india_data)
+m_india_lin <- lm(production_co2 ~ gdp_per_capita, data = india_data)
+
+aic_lin <- AIC(m_india_lin)
+aic_quad <- AIC(m_india_quad)
+
+# 3. Create a clean display table
+rob_data <- tibble(
+  Country = c("China", "India", "India", "India"),
+  Metric = c("Projected Turning Point (Production)", 
+             "Linear Model Fit (AIC)", 
+             "Quadratic Model Fit (AIC)",
+             "Model Conclusion"),
+  Result = c(
+    paste0("$", formatC(china_peak, format="d", big.mark=",")), # Format as currency
+    formatC(aic_lin, format="f", digits=1),                     # Format as decimal
+    formatC(aic_quad, format="f", digits=1),                    # Format as decimal
+    "Quadratic Preferred (Lower AIC)"
+  )
+)
+
+# 4. Render Table
+kbl(rob_data, booktabs = T, align = "llr") %>%
+  kable_styling(latex_options = c("striped", "HOLD_position")) %>%
+  column_spec(1, bold = T) # Bold the country names
+```
+
+For China, the model predicts a production-based turning point around $21,890 per capita (very close to the country’s current income level) suggesting that China may be approaching the EKC vertex. For India, model comparison using the Akaike Information Criterion (AIC) indicates that a quadratic specification fits better than a linear model, even though the country's turning point lies far beyond the observed range. These results justify the exclusion of China and India from the high-income turning point comparison while demonstrating that they are following similar EKC dynamics at earlier developmental stages.
+
+# Discussion
+
+## The Offshoring Gap: Evidence and Implications
+
+Our findings provide strong empirical support for the "offshoring hypothesis," challenging the optimistic interpretation of the EKC as evidence of genuine environmental decoupling in wealthy nations. While our regression analysis confirms the classic inverted U-shape for production-based emissions in high-income economies, the systematic lag observed in consumption-based turning points reveals that a substantial portion of the apparent environmental improvement is attributable to trade displacement rather than absolute reductions in carbon intensity.
+
+The magnitude of this divergence varies considerably across countries, with Switzerland exhibiting the most pronounced offshoring gap of approximately $11,500 per capita between production and consumption peaks. This result is both statistically significant (non-overlapping confidence intervals in **Table 2**) and substantively meaningful. It indicates that for over a decade of economic development, Switzerland maintained a "clean" domestic profile while simultaneously increasing its reliance on carbon-intensive imports. This pattern aligns closely with the structural transformation of the Swiss economy during this period, as the country transitioned toward high-value financial services, pharmaceuticals, and precision manufacturing while offshoring heavy industrial production to lower-cost regions (Kocakaya, 2023).
+
+The United States and United Kingdom display smaller but directionally consistent gaps of $3,814 and $2,802 respectively. While these differences do not achieve statistical significance at the 95% confidence level due to overlapping intervals (**Table 2**), the consistent directionality across all three high-income economies strengthens the case for systematic offshoring behavior. The relatively smaller gaps for the US and UK may reflect their larger domestic manufacturing bases and greater energy production capacity compared to Switzerland's small, open economy. Additionally, both countries implemented carbon-intensive industries domestically for longer periods before transitioning to service-based economies, potentially reducing the need for extreme import dependence during their peak consumption years.
+
+## Pollution Havens: The Mirror Image of Offshoring
+
+The inverse relationship observed in China and India provides critical corroborating evidence for the offshoring hypothesis. As illustrated in **Figure 3**, both nations consistently produce more emissions than they consume, identifying them as net exporters of embodied carbon. This structural imbalance directly validates the "pollution haven hypothesis" which posits that developed nations displace pollution-intensive production to countries with lower environmental standards and cheaper labor (Stern, 2004).
+
+China's trajectory is particularly instructive. Our robustness analysis in **Table 3** suggests that China may be approaching a production-based turning point near $21,890 per capita, very close to its current income level as of 2023. This finding aligns with recent policy shifts in China, including substantial investments in renewable energy infrastructure and increasingly stringent domestic environmental regulations. However, the critical question remains whether China can achieve genuine decoupling or whether it will follow the same offshoring pattern as Western nations by displacing pollution to even lower-income countries in Southeast Asia and Africa. If no further tier of "pollution havens" exists to absorb China's emissions, the country may face a ceiling effect where environmental degradation plateaus rather than declining, as suggested by Xu and Ma (2012).
+
+India presents a different developmental stage entirely. While our model comparison in **Table 3** indicates that a quadratic specification fits better than a linear model (AIC of -124.4 versus -107.0), the projected turning point lies far beyond India's current income range. This suggests that India is still firmly in the *scale effect* phase of the EKC, where economic growth continues to increase pollution. Given India's population size and rapid industrialization, its trajectory will be pivotal for global climate outcomes. If India cannot leapfrog to cleaner technologies or must rely on domestic decoupling rather than offshoring, global emissions may continue rising even as Western nations appear to improve.
+
+## Model Diagnostics and Specification Concerns
+
+The residual analysis presented in **Figure 4** reveals important limitations of our quadratic framework, particularly for consumption-based emissions. While the production model for Switzerland displays well-behaved, homoskedastic residuals, the consumption model exhibits clear heteroskedasticity, with variance increasing substantially at higher fitted values. This pattern suggests that consumption emissions in small, open economies are influenced by factors beyond domestic GDP alone.
+
+Several mechanisms could explain this increased variance. First, exchange rate fluctuations can dramatically affect the relative price of imports versus domestic goods, causing consumption patterns to vary independently of real income growth. Second, global supply chain disruptions such as the 2008 financial crisis or the COVID-19 pandemic may disproportionately affect import-dependent economies. Third, the increasing complexity of global value chains means that the carbon content of imports is not constant over time but depends on the energy mix and production efficiency of trading partners.
+
+This finding has important methodological implications. While the quadratic model remains appropriate for capturing the general inverted U-shape pattern, researchers should consider multivariate specifications that incorporate additional covariates such as trade openness, exchange rate volatility, and partner country characteristics. Despite these limitations, the core finding remains robust: consumption-based emissions peak systematically later than production-based emissions across all high-income countries in our sample.
+
+## Revisiting the N-Curve Hypothesis
+
+Our visual inspection of **Figure 2** reveals an intriguing pattern at the highest income levels for the United States and United Kingdom: a flattening or slight uptick in both production and consumption emissions. While our 1990-2023 observation window is dominated by the inverted U-shape, this emerging trend resonates with the "N-shaped" environmental Kuznets curve hypothesis proposed by Allard et al. (2018) and Fakher et al. (2022).
+
+The N-curve hypothesis suggests that after an initial decline, emissions may eventually re-couple with economic growth as efficiency gains face diminishing returns. Several mechanisms could drive this pattern. First, as economies become extremely wealthy, the scale effect of consumption may overwhelm continued efficiency improvements. High-income households consume vastly more goods and services, travel more frequently, and occupy larger homes, all of which generate emissions even when individual technologies are cleaner. Second, the transition to a service economy has natural limits. While financial services and software development are relatively clean, wealthy economies still require substantial physical infrastructure, data centers, and transportation networks that generate emissions. Third, rebound effects may erode efficiency gains as cheaper energy encourages increased consumption.
+
+While our current data does not definitively establish an N-curve (the quadratic terms remain statistically significant and the R² values are high), this observation serves as a critical warning against complacency. Economic growth alone is insufficient to guarantee permanent environmental improvement. Without sustained policy intervention such as carbon pricing, renewable energy mandates, and consumption-based emissions accounting, even wealthy nations may see emissions stabilize or rise again.
+
+# Conclusion
+
+This study revisited the environmental Kuznets curve through the lens of international trade, revealing that the relationship between economic growth and environmental quality is significantly more complex than domestic production data suggests. Our analysis of five major economies confirms that while high-income nations have successfully reduced domestic emissions, a substantial "offshoring gap" exists, ranging from approximately $2,800 to over $11,400 per capita, indicating that consumption-based emissions peak significantly later than production-based ones. This lag implies that standard EKC models likely overestimate the environmental benefits of economic growth by failing to account for the "shadow" emissions embedded in imports.
+
+The most compelling evidence comes from Switzerland, where the consumption turning point ($74,404 per capita) occurs at a statistically significantly higher income level than the production turning point ($62,938 per capita), as confirmed by non-overlapping 95% confidence intervals in **Table 2**. While the United States and United Kingdom display smaller gaps that do not achieve statistical significance, the consistent directionality across all three high-income economies strengthens the case for systematic offshoring behavior. Furthermore, the monotonic growth of emissions in China and India, coupled with their status as net exporters (production consistently exceeding consumption in **Figure 3**), confirms their role as "pollution havens" absorbing the manufacturing demand of the Global North.
+
+Our robustness analysis in **Table 3** suggests that China may be approaching a production-based turning point near its current income level, raising important questions about whether developing nations can achieve genuine decoupling or will simply replicate the offshoring patterns of their Western predecessors. The residual diagnostics in **Figure 4** highlight important specification concerns, particularly the heteroskedasticity observed in consumption-based models for small, open economies like Switzerland, suggesting that future research should incorporate additional covariates such as exchange rate volatility and trade openness.
+
+## Policy Implications
+
+These findings carry critical implications for climate policy. Relying solely on production-based targets allows wealthy nations to claim credit for decarbonization while essentially outsourcing their carbon footprint to manufacturing hubs. To achieve genuine global sustainability, environmental policy must shift toward consumption-based accounting. Mechanisms such as Carbon Border Adjustment Mechanisms (CBAMs), which internalize the environmental costs of traded goods, are essential to close the offshoring gap and prevent carbon leakage. Our quantitative estimates of the offshoring gap, particularly Switzerland's $11,466 differential, provide concrete benchmarks for calibrating such policies and setting realistic targets for consumption-based emissions reductions.
+
+Current international frameworks such as the Paris Agreement rely primarily on production-based emissions inventories, creating a dangerous illusion of progress where global emissions continue rising even as individual nations report declining domestic totals. By holding nations accountable not only for emissions generated within their borders but also for emissions embedded in their imports, consumption-based accounting would create economic incentives for cleaner production worldwide and prevent the geographic displacement of environmental degradation.
+
+## Limitations and Future Directions
+
+While this study provides robust evidence for the offshoring hypothesis, several limitations warrant acknowledgment. First, our sample is limited to five countries, which may not fully represent the diversity of developmental pathways. Second, our model does not explicitly decompose the EKC turning points into contributions from structural change (composition effect), technological improvement (technique effect), and trade displacement (offshoring effect). Panel data methods with country fixed effects could help isolate these mechanisms more precisely in future work.
+
+Third, our analysis focuses exclusively on carbon dioxide emissions. However, the offshoring hypothesis may apply to other environmental externalities such as water pollution, deforestation, electronic waste, and plastic pollution. Future research should expand this trade-adjusted framework to other consumption-driven pollutants to determine if the offshoring gap observed for CO2 is a pervasive feature of modern economic development. If wealthy nations systematically offshore multiple forms of environmental degradation, the implications for global sustainability are even more severe than our analysis suggests.
+
+Finally, our consumption-based emissions data relies on input-output models that estimate the carbon content of trade flows. While these models represent the best available tool for trade-adjusted accounting, they involve assumptions about production technologies and emission factors that may introduce measurement error. As data quality improves and real-time tracking of supply chain emissions becomes feasible, more refined estimates of the offshoring gap will be possible, allowing for even more precise policy calibration and international cooperation on climate mitigation.
+
+# References
+
+Allard, A., Takman, J., Uddin, G. S., & Ahmed, A. (2018). The N-shaped environmental Kuznets curve: an empirical evaluation using a panel quantile regression approach. *Environmental Science and Pollution Research*, 25, 5848–5861.
+
+Fakher, H. A., Ahmed, Z., & Apergis, N. (2022). Revisiting environmental Kuznets curve: an investigation of renewable and non-renewable energy consumption role. *Environmental Science and Pollution Research*.
+
+Global Carbon Project. (2023). Global Carbon Budget 2023. *Earth System Science Data*, 15, 5301-5369.
+
+Grossman, G. M., & Krueger, A. B. (1991). *Environmental impacts of a North American Free Trade Agreement*. NBER Working Paper No. 3914. National Bureau of Economic Research.
+
+Kocakaya, G. (2023). Investigation of plastic waste with Environmental Kuznets Hypothesis: An empirical study on European Union countries. *Pamukkale University Journal of Social Sciences Institute*, 57, 179-188.
+
+Stern, D. I. (2004). The rise and fall of the environmental Kuznets curve. *World Development*, 32(8), 1419-1439.
+
+World Bank. (1992). *World Development Report 1992: Development and the Environment*. Oxford University Press.
+
+World Bank. (2023). *World Development Indicators*. Washington, D.C.: The World Bank.
+
+Xu, T., & Ma, B. (2012). Environmental Kuznets Curve: A Comparison between Consumption-and Production-Based CO2 Emission. *International Institute for Input-Output Association*.
+

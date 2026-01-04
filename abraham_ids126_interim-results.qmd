@@ -1,0 +1,261 @@
+---
+title: IDS/Ec/PS 126 Final Project Interim Results
+author: Tia Abraham
+date: November 26, 2025
+date-format: "MMMM DD, YYYY"
+format: pdf
+header-includes:
+  - \usepackage[most]{tcolorbox}
+---
+
+**Project Title:** Revisiting the Environmental Kuznets Curve: Production vs. Consumption-Based Emissions
+
+```{r}
+#| label: setup
+#| echo: true
+#| message: false
+#| warning: false
+
+# Load necessary libraries
+library(rstanarm)
+library(tidyverse)
+library(loo)
+library(patchwork)
+
+# Set a seed for reproducible results
+set.seed(222)
+```
+
+\hrulefill
+
+# Research Questions
+
+\hrulefill
+
+This project investigates the validity of the Environmental Kuznets Curve (EKC) hypothesis (which posits an inverted U-shaped relationship between economic growth and environmental degradation) by comparing traditional production metrics against modern consumption metrics.
+
+We focus on the following core questions:
+
+1.  **The Offshoring Hypothesis:** Does the classic inverted U-shape relationship hold when accounting for international trade? Specifically, does the relationship between GDP and consumption-based $CO_2$ (trade-adjusted) differ significantly from the relationship between GDP and production-based $CO_2$?
+2.  **Turning Point Analysis:** Is the economic "turning point" (the specific GDP level at which emissions begin to decrease) significantly higher for consumption-based emissions than for production-based emissions?
+3.  **Country-Specific Trajectories:** How do these trends differ between service-oriented high-income economies (USA, UK, Switzerland) and rapidly industrializing manufacturing economies (China, India) from 1990 to 2023?
+
+\hrulefill
+
+# Data Sources
+
+\hrulefill
+
+**Primary Source:** Our World in Data (OWID)
+
+**Timeframe:** 1990-2023
+
+**Selected Countries:** United States, China, India, Switzerland, United Kingdom
+
+**Key Variables:**
+
+* **Independent Variable (Economic Growth):**
+    * *Metric:* GDP per capita, PPP (constant 2021 international $).
+    * *Source:* World Bank via OWID.
+    * *Dataset:* [GDP per capita](https://ourworldindata.org/grapher/gdp-per-capita-worldbank?tab=line)
+* **Dependent Variable 1 (Traditional Metric):**
+    * *Metric:* Annual production-based $CO_2$ emissions per capita (tonnes).
+    * *Definition:* Emissions from the burning of fossil fuels and cement production within a country's borders.
+    * *Dataset:* [Production CO2 Emissions](https://ourworldindata.org/grapher/co-emissions-per-capita?time=1990..latestf)
+* **Dependent Variable 2 (Modern/Trade-Adjusted Metric):**
+    * *Metric:* Annual consumption-based $CO_2$ emissions per capita (tonnes).
+    * *Definition:* Production-based emissions adjusted for trade (calculated as: Production + Imports - Exports).
+    * *Dataset:* [Consumption CO2 Emissions](https://ourworldindata.org/grapher/consumption-co2-per-capita?tab=line)
+    
+\newpage
+    
+\hrulefill
+
+# Data Loading and Cleaning
+
+\hrulefill
+```{r}
+#| label: data-cleaning
+#| echo: true
+#| message: false
+#| warning: false
+
+# Define scope
+target_countries <- c("United States", "China", "India", "Switzerland", 
+                      "United Kingdom")
+start_year <- 1990
+end_year <- 2023
+
+# Load Datasets
+gdp_data <- read_csv("data/gdp-per-capita-worldbank.csv")
+cons_co2_data <- read_csv("data/consumption-co2-per-capita.csv")
+prod_co2_data <- read_csv("data/co-emissions-per-capita.csv")
+
+# Rename columns for easier merging
+# We only keep Entity (Country), Year, and the variable of interest
+gdp_clean <- gdp_data |>
+  select(
+    Entity, Year, 
+    gdp_per_capita = `GDP per capita, PPP (constant 2021 international $)`)
+
+cons_co2_clean <- cons_co2_data |>
+  select(Entity, Year, 
+         consumption_co2 = `Per capita consumption-based CO₂ emissions`)
+
+prod_co2_clean <- prod_co2_data |>
+  select(Entity, Year, production_co2 = `Annual CO₂ emissions (per capita)`)
+
+# Merge datasets
+# We use full_join to ensure we don't lose data if one year is missing in one
+# set
+merged_data <- gdp_clean |>
+  full_join(cons_co2_clean, by = c("Entity", "Year")) |>
+  full_join(prod_co2_clean, by = c("Entity", "Year"))
+
+# Filter for specific countries and time period
+final_df <- merged_data |>
+  filter(Entity %in% target_countries) |>
+  filter(Year >= start_year & Year <= end_year) |>
+  drop_na() # Remove rows with missing values for cleaner plotting
+
+# Check the result
+head(final_df)
+```
+
+\hrulefill
+
+# The Offshoring Hypothesis
+
+\hrulefill
+
+```{r}
+#| label: offshoring-plots
+#| echo: true
+#| message: false
+#| warning: false
+#| fig.width: 10
+#| fig.height: 5
+
+# Loop through each country to generate and print the plots
+for (country in target_countries) {
+  
+  # Filter data for the specific country
+  country_data <- final_df |> 
+    filter(Entity == country)
+  
+  # Plot: GDP vs Consumption-based CO2
+  p_cons <- ggplot(country_data, aes(x = gdp_per_capita, 
+                                     y = consumption_co2)) +
+    geom_point(color = "steelblue", alpha = 0.7) +
+    # Add quadratic regression line: y ~ x + x^2
+    geom_smooth(method = "lm", formula = y ~ poly(x, 2), color = "darkblue", 
+                fill = "lightblue") +
+    labs(title = paste(country, "- Consumption"),
+         x = "GDP per capita ($)",
+         y = "Consumption CO2 (t)") +
+    theme_minimal()
+  
+  # Plot: GDP vs Production-based CO2
+  p_prod <- ggplot(country_data, aes(x = gdp_per_capita, 
+                                     y = production_co2)) +
+    geom_point(color = "darkred", alpha = 0.7) +
+    # Add quadratic regression line
+    geom_smooth(method = "lm", formula = y ~ poly(x, 2), color = "red", 
+                fill = "pink") +
+    labs(title = paste(country, "- Production"),
+         x = "GDP per capita ($)",
+         y = "Production CO2 (t)") +
+    theme_minimal()
+  
+  # Combine plots side-by-side using patchwork
+  combined_plot <- p_cons + p_prod + 
+    plot_annotation(title = paste("EKC Analysis:", country))
+  
+  # Print the plot
+  print(combined_plot)
+}
+```
+While our primary models fit a quadratic (inverted U) curve, visual inspection of the residuals and recent data trends for the US and UK suggests a potential "N-shaped" trajectory (an initial increase, a decline, and a subsequent rise). This phenomenon suggests that environmental degradation may not permanently decouple from growth but could re-couple at very high income levels.
+
+This complex relationship is documented in recent literature, such as Fakher et al. (2022) in *Revisiting environmental Kuznets curve: an investigation of renewable and non-renewable energy consumption role*. This research suggests that factors like renewable versus non-renewable energy mixes can cause the curve to deviate from the classic inverted U, potentially forming an N-shape where degradation rises again after a temporary "solution."
+
+Our visual analysis of China and India reveals a strictly monotonic increase in both emission metrics, indicating that these rapidly industrializing economies have not yet reached an environmental peak. Consequently, we exclude them from the subsequent turning point calculations, as their trajectories do not yet exhibit the curvature necessary to identify a meaningful maximum within the observed data range.
+
+\hrulefill
+
+# Turning Point Analysis
+
+\hrulefill
+
+In this section, we formally calculate the "turning point" of the Environmental Kuznets Curve for our high-income economies (United States, United Kingdom, Switzerland). By fitting a quadratic regression model ($Y = \beta_0 + \beta_1 X + \beta_2 X^2$), we can determine the vertex of the parabola using the formula:
+
+$$\text{Turning Point (GDP)} = \frac{-\beta_1}{2\beta_2}$$
+
+If the EKC hypothesis holds, we expect $\beta_2$ to be negative (inverted U-shape) and the turning point to be within a realistic GDP range.
+
+```{r}
+#| label: turning-points
+#| echo: true
+#| message: false
+#| warning: false
+
+# Define the subset of high-income countries to analyze
+high_income_countries <- c("United States", "United Kingdom", "Switzerland")
+
+# Function to calculate and print turning points
+analyze_turning_point <- function(data, country_name) {
+  
+  cat(paste("\n========================================\n"))
+  cat(paste("ANALYSIS FOR:", country_name, "\n"))
+  cat(paste("========================================\n"))
+  
+  country_data <- data %>% filter(Entity == country_name)
+  
+  # --- Model A: Production-Based CO2 ---
+  # We use I(x^2) to ensure we get raw coefficients for the math
+  model_prod <- lm(production_co2 ~ gdp_per_capita + I(gdp_per_capita^2), 
+                   data = country_data)
+  
+  # Extract coefficients
+  coef_prod <- coef(model_prod)
+  beta1_prod <- coef_prod[2]
+  beta2_prod <- coef_prod[3]
+  
+  # Calculate Turning Point: x = -b1 / (2*b2)
+  tp_prod <- -beta1_prod / (2 * beta2_prod)
+  
+  cat("\n[Production CO2 Model]\n")
+  print(summary(model_prod)$coefficients) # Print significance
+  cat(paste(">> Calculated Turning Point (Production): $", 
+            round(tp_prod, 2), "\n"))
+
+  # --- Model B: Consumption-Based CO2 ---
+  model_cons <- lm(consumption_co2 ~ gdp_per_capita + I(gdp_per_capita^2), 
+                   data = country_data)
+  
+  coef_cons <- coef(model_cons)
+  beta1_cons <- coef_cons[2]
+  beta2_cons <- coef_cons[3]
+  
+  tp_cons <- -beta1_cons / (2 * beta2_cons)
+  
+  cat("\n[Consumption CO2 Model]\n")
+  print(summary(model_cons)$coefficients)
+  cat(paste(">> Calculated Turning Point (Consumption): $", 
+            round(tp_cons, 2), "\n"))
+  
+  # Check if current max GDP is past the turning point
+  max_gdp <- max(country_data$gdp_per_capita)
+  cat(paste("\n>> Current Max GDP in Data: $", round(max_gdp, 2), "\n"))
+}
+
+# Run the analysis for each country
+for (country in high_income_countries) {
+  analyze_turning_point(final_df, country)
+}
+```
+Here are some brief initial observations on the results:
+
+* **United States:** The EKC hypothesis appears valid for both metrics, with the US having passed the turning point for both production ($48k) and consumption ($51.8k) well before reaching its current GDP levels. The higher turning point for consumption suggests a "lag," where the US began reducing domestic emissions before curbing its global carbon footprint.
+* **United Kingdom:** The UK shows the clearest evidence of decoupling. It passed its production turning point at roughly \$37.4k and its consumption turning point at \$40.2k. Both are significantly lower than current GDP levels, indicating a sustained period of declining emissions despite economic growth.
+* **Switzerland:** This case presents the most dramatic gap. While Switzerland's production emissions peaked at \$62.9k, its consumption-based emissions continued to rise until the economy reached \$74.4k. This \$11,500 gap (much larger than that of the US or UK) strongly implies that Switzerland maintained a "clean" domestic profile by importing carbon-intensive goods for a longer period of its development.
